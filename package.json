@@ -1,0 +1,12 @@
+{
+  "devDependencies": {
+    "@types/react": "^19.2.8",
+    "@types/react-dom": "^19.2.3"
+  },
+  "dependencies": {
+    "@google/genai": "^1.37.0",
+    "@google/generative-ai": "^0.24.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

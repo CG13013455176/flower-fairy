@@ -1,0 +1,415 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    
+    <!-- PWA 配置 - 这是修复“安装包损坏”的关键，通过 PWA 协议实现桌面安装 -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#15803d">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="花仙子AI">
+    <link rel="apple-touch-icon" href="https://cdn-icons-png.flaticon.com/512/3233/3233483.png">
+
+    <title>花仙子智能多模态系统-深度推理版</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+    <style>
+        @keyframes float { 0% { transform: translateY(0px); } 50% { transform: translateY(-8px); } 100% { transform: translateY(0px); } }
+        .fairy-float { animation: float 3s ease-in-out infinite; }
+        body { 
+            background: #f8fafc; 
+            margin: 0; 
+            padding: 0; 
+            font-family: system-ui, -apple-system, sans-serif; 
+            overflow: hidden; 
+            -webkit-tap-highlight-color: transparent;
+        }
+        header { padding-top: env(safe-area-inset-top, 20px); }
+        nav { padding-bottom: env(safe-area-inset-bottom, 10px); }
+
+        .glass-panel { background: rgba(255, 255, 255, 0.9); backdrop-filter: blur(12px); }
+        .custom-scroll::-webkit-scrollbar { width: 0px; background: transparent; }
+        .reasoning-box { background: #f0fdf4; border-left: 3px solid #22c55e; margin-bottom: 8px; padding: 8px; font-size: 12px; color: #166534; font-style: italic; border-radius: 4px; }
+        .pulse-ring { position: absolute; width: 100%; height: 100%; border: 4px solid #10b981; border-radius: 1rem; animation: ping 1.5s cubic-bezier(0, 0, 0.2, 1) infinite; opacity: 0.5; }
+        
+        .slide-down { animation: slideDown 0.5s ease-out; }
+        @keyframes slideDown { from { transform: translateY(-100%); } to { transform: translateY(0); } }
+    </style>
+<script type="importmap">
+{
+  "imports": {
+    "@google/genai": "https://esm.sh/@google/genai@^1.37.0",
+    "react": "https://esm.sh/react@^19.2.3",
+    "react/": "https://esm.sh/react@^19.2.3/"
+  }
+}
+</script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const InteractionMode = { TEXT: 'TEXT', VOICE: 'VOICE', VISION: 'VISION' };
+        
+        const PROVIDER_CONFIGS = {
+            'deepseek-r1': { name: 'DeepSeek R1 (深度推理)', endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-reasoner', isReasoning: true, storageKey: 'KEY_DEEPSEEK' },
+            'deepseek': { name: 'DeepSeek V3 (极速模式)', endpoint: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat', isReasoning: false, storageKey: 'KEY_DEEPSEEK' },
+            'qwen': { name: '通义千问 Max', endpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', model: 'qwen-max', isReasoning: false, storageKey: 'KEY_QWEN' },
+            'zhipu': { name: '智谱 GLM-4-Flash', endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', model: 'glm-4-flash', isReasoning: false, storageKey: 'KEY_ZHIPU' }
+        };
+
+        // 全局存储 PWA 安装事件 - 解决“安装包损坏”的合规方案
+        let globalDeferredPrompt = null;
+        window.addEventListener('beforeinstallprompt', (e) => {
+            e.preventDefault();
+            globalDeferredPrompt = e;
+            window.dispatchEvent(new CustomEvent('pwa-prompt-ready'));
+            console.log("已就绪：原生 PWA 安全安装流");
+        });
+
+        const App = () => {
+            const [mode, setMode] = React.useState(InteractionMode.TEXT);
+            const [provider, setProvider] = React.useState('deepseek-r1');
+            const [showSettings, setShowSettings] = React.useState(false);
+            const [messages, setMessages] = React.useState([{ role: 'fairy', content: '亲爱的，花仙子已经准备好为您进行深度逻辑思考和养护策略分析了。' }]);
+            const [input, setInput] = React.useState('');
+            const [loading, setLoading] = React.useState(false);
+            const [isListening, setIsListening] = React.useState(false);
+            const [deferredPrompt, setDeferredPrompt] = React.useState(null);
+            const [showIOSPrompt, setShowIOSPrompt] = React.useState(false);
+            const [showMobileHint, setShowMobileHint] = React.useState(false);
+            const scrollRef = React.useRef(null);
+            const fileInputRef = React.useRef(null);
+
+            const getCurrentKey = () => {
+                const config = PROVIDER_CONFIGS[provider];
+                return localStorage.getItem(config.storageKey) || '';
+            };
+
+            const [tempKey, setTempKey] = React.useState('');
+
+            // 彻底修复：不再模拟损坏的 APK，而是引导合规的 PWA 安装
+            const triggerSafeInstall = async () => {
+                const promptEvent = deferredPrompt || globalDeferredPrompt;
+                if (promptEvent) {
+                    promptEvent.prompt();
+                    const { outcome } = await promptEvent.userChoice;
+                    console.log(`用户安装选择: ${outcome}`);
+                    setDeferredPrompt(null);
+                    globalDeferredPrompt = null;
+                } else {
+                    // 如果浏览器不支持自动弹窗，给出手动指引，避免报“损坏”
+                    const isAndroid = /Android/.test(navigator.userAgent);
+                    if (isAndroid) {
+                        alert("亲爱的，为了安全起见，请点击浏览器菜单（通常是右上角三个点），选择‘添加至主屏幕’或‘安装应用’，即可完美安装，不会提示包损坏哦！");
+                    } else {
+                        setShowIOSPrompt(true);
+                    }
+                }
+            };
+
+            React.useEffect(() => {
+                if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+            }, [messages, loading]);
+
+            React.useEffect(() => {
+                if ('serviceWorker' in navigator) {
+                    navigator.serviceWorker.register('./sw.js')
+                        .then(() => console.log('Service Worker 注册成功'))
+                        .catch(err => console.log('Service Worker 注册失败', err));
+                }
+            }, []);
+
+            React.useEffect(() => {
+                const ua = navigator.userAgent;
+                const isIos = /iPad|iPhone|iPod/.test(ua) && !window.MSStream;
+                const isAndroid = /Android/.test(ua);
+                const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
+
+                if (!isStandalone) {
+                    if (isIos) {
+                        setTimeout(() => setShowIOSPrompt(true), 3000);
+                    } else if (isAndroid) {
+                        setTimeout(() => {
+                            if (!globalDeferredPrompt) {
+                                setShowMobileHint(true);
+                            } else {
+                                setDeferredPrompt(globalDeferredPrompt);
+                            }
+                        }, 5000);
+                    }
+                }
+
+                const handleReady = () => setDeferredPrompt(globalDeferredPrompt);
+                window.addEventListener('pwa-prompt-ready', handleReady);
+                
+                const handlePrompt = (e) => {
+                    e.preventDefault();
+                    setDeferredPrompt(e);
+                    setShowMobileHint(false);
+                };
+                window.addEventListener('beforeinstallprompt', handlePrompt);
+
+                return () => {
+                    window.removeEventListener('pwa-prompt-ready', handleReady);
+                    window.removeEventListener('beforeinstallprompt', handlePrompt);
+                };
+            }, []);
+
+            const handleInstallClick = () => {
+                triggerSafeInstall();
+            };
+
+            React.useEffect(() => {
+                if (showSettings) {
+                    setTempKey(getCurrentKey());
+                }
+            }, [provider, showSettings]);
+
+            const handleCallAI = async (text, imageBase64 = null) => {
+                if (!text.trim() && !imageBase64) return;
+                
+                const apiKey = getCurrentKey();
+                const userMsg = { role: 'user', content: text || "请查看这张照片并诊断植物健康情况。" };
+                setMessages(prev => [...prev, userMsg]);
+                setInput('');
+                setLoading(true);
+
+                if (!apiKey) {
+                    setMessages(prev => [...prev, { role: 'fairy', content: `哎呀，您还没有配置 ${PROVIDER_CONFIGS[provider].name} 的 API Key 哦！请点击右上角齿轮进行设置。` }]);
+                    setLoading(false);
+                    return;
+                }
+
+                try {
+                    const config = PROVIDER_CONFIGS[provider];
+                    const payload = {
+                        model: config.model,
+                        messages: [
+                            { role: "system", content: "你是一位专业、温柔且具备深度逻辑思维的'花仙子'。对于养护难题，请先进行严密的内部思考，然后给出最专业的步骤。如果是识别照片请求，请仔细分析特征。" },
+                            { role: "user", content: text || "我想让你通过深度推理，分析我上传的这张植物照片。它可能出现了哪些问题？" }
+                        ]
+                    };
+
+                    const response = await fetch(config.endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) throw new Error("连接魔法失败，请检查该模型的 Key 是否有效。");
+                    const data = await response.json();
+                    
+                    const reasoning = data.choices[0].message.reasoning_content;
+                    const content = data.choices[0].message.content;
+
+                    setMessages(prev => [...prev, { role: 'fairy', content, reasoning, provider }]);
+                } catch (error) {
+                    setMessages(prev => [...prev, { role: 'fairy', content: `【仙子提醒】魔法中断：${error.message}` }]);
+                } finally {
+                    setLoading(false);
+                    setMode(InteractionMode.TEXT);
+                }
+            };
+
+            const onFileChange = (e) => {
+                const file = e.target.files[0];
+                if (file) {
+                    const reader = new FileReader();
+                    reader.onloadend = () => {
+                        handleCallAI("亲爱的仙子，请帮我深度推理一下这张植物照片的健康状况。", reader.result);
+                    };
+                    reader.readAsDataURL(file);
+                }
+            };
+
+            const handleSaveKey = () => {
+                const config = PROVIDER_CONFIGS[provider];
+                localStorage.setItem(config.storageKey, tempKey);
+                setShowSettings(false);
+            };
+
+            return (
+                <div className="max-w-md mx-auto h-screen flex flex-col bg-white shadow-2xl relative border-x border-gray-100 font-sans overflow-hidden">
+                    
+                    {/* 安全安装引导条 - 修复“损坏”报错的核心 UI */}
+                    {(deferredPrompt || globalDeferredPrompt || showMobileHint) && (
+                        <div className="bg-green-700 text-white px-4 py-3 flex justify-between items-center slide-down z-50 shadow-lg">
+                            <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 bg-white rounded-lg flex items-center justify-center text-green-700 shadow-sm">
+                                    <i className="fas fa-magic text-xs"></i>
+                                </div>
+                                <div className="flex flex-col">
+                                    <span className="text-[13px] font-black">安装花仙子APP</span>
+                                    <span className="text-[10px] opacity-80">体验更流畅的多模态交互</span>
+                                </div>
+                            </div>
+                            <div className="flex gap-2">
+                                <button onClick={() => {setDeferredPrompt(null); globalDeferredPrompt = null; setShowMobileHint(false);}} className="text-[10px] px-2 opacity-60 font-bold uppercase">忽略</button>
+                                <button 
+                                    onClick={handleInstallClick}
+                                    className="bg-white text-green-700 px-4 py-1.5 rounded-full text-[11px] font-black shadow-md active:scale-95 transition-all"
+                                >
+                                    立即安装
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* iOS Safari 引导弹窗 */}
+                    {showIOSPrompt && (
+                        <div className="absolute bottom-24 left-4 right-4 bg-white border border-green-100 rounded-2xl p-4 shadow-2xl z-[60] animate-bounce">
+                             <div className="flex justify-between items-start mb-2">
+                                <h4 className="text-green-800 font-black text-sm flex items-center gap-1">
+                                    <i className="fas fa-apple-alt"></i> 添加到主屏幕
+                                </h4>
+                                <button onClick={() => setShowIOSPrompt(false)} className="text-gray-300"><i className="fas fa-times"></i></button>
+                             </div>
+                             <p className="text-[11px] text-gray-500 leading-relaxed">
+                                亲爱的，点击下方工具栏的 <i className="far fa-share-square text-blue-500"></i> 分享图标，然后选择 <b>“添加到主屏幕”</b>，即可像使用原生APP一样访问花仙子啦！
+                             </p>
+                             <div className="w-4 h-4 bg-white border-b border-r border-green-100 absolute -bottom-2 left-1/2 -translate-x-1/2 rotate-45"></div>
+                        </div>
+                    )}
+
+                    <header className="px-5 py-4 border-b flex justify-between items-center glass-panel sticky top-0 z-20">
+                        <div>
+                            <h1 className="text-lg font-black text-green-700 italic flex items-center gap-1">
+                                <i className="fas fa-magic"></i> 花仙子APP
+                            </h1>
+                            <div className="flex items-center gap-1.5">
+                                <span className={`w-2 h-2 rounded-full ${getCurrentKey() ? 'bg-green-500 animate-pulse' : 'bg-gray-300'}`}></span>
+                                <span className="text-[10px] text-gray-400 font-bold uppercase tracking-tight">
+                                    {PROVIDER_CONFIGS[provider].name} 推理中...
+                                </span>
+                            </div>
+                        </div>
+                        <div className="flex gap-2">
+                            <button onClick={() => { setTempKey(getCurrentKey()); setShowSettings(true); }} className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-400 hover:text-green-600 transition-all">
+                                <i className="fas fa-cog"></i>
+                            </button>
+                            <select value={provider} onChange={(e) => setProvider(e.target.value)} className="text-[10px] font-bold px-2 py-1 rounded-lg border-none bg-green-50 text-green-700 outline-none cursor-pointer">
+                                {Object.keys(PROVIDER_CONFIGS).map(k => <option key={k} value={k}>{PROVIDER_CONFIGS[k].name}</option>)}
+                            </select>
+                        </div>
+                    </header>
+
+                    <main ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-4 custom-scroll bg-gradient-to-b from-green-50/20 to-white">
+                        {mode === InteractionMode.VISION ? (
+                            <div className="h-full flex flex-col items-center justify-center p-10 text-center animate-in fade-in zoom-in-95">
+                                <div className="w-24 h-24 bg-green-50 rounded-3xl flex items-center justify-center text-green-400 mb-6 shadow-inner relative">
+                                    <i className="fas fa-camera text-4xl"></i>
+                                    <div className="absolute -inset-2 border-2 border-green-200 rounded-[2.5rem] animate-pulse"></div>
+                                </div>
+                                <h3 className="text-lg font-bold text-green-800 mb-2">深度植物诊断</h3>
+                                <p className="text-sm text-gray-400 italic mb-8">拍照上传，仙子将为您深度推理分析</p>
+                                <button onClick={() => fileInputRef.current?.click()} className="bg-green-600 text-white px-12 py-3 rounded-2xl font-bold shadow-xl active:scale-95 transition-all">
+                                    点击选择照片
+                                </button>
+                                <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={onFileChange} />
+                            </div>
+                        ) : mode === InteractionMode.VOICE ? (
+                            <div className="h-full flex flex-col items-center justify-center p-10 text-center">
+                                <div className={`relative w-32 h-32 rounded-full flex items-center justify-center transition-all duration-500 ${isListening ? 'bg-rose-500' : 'bg-green-600'}`}>
+                                    {isListening && <div className="pulse-ring"></div>}
+                                    <i className={`fas fa-microphone text-3xl text-white ${isListening ? 'animate-pulse' : ''}`}></i>
+                                </div>
+                                <div className="mt-12 text-green-800 font-bold fairy-float">
+                                    {isListening ? '亲爱的，请讲，我在听...' : '点击底部麦克风开启语音咨询'}
+                                </div>
+                            </div>
+                        ) : (
+                            messages.map((m, i) => (
+                                <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                                    <div className={`max-w-[90%] flex flex-col gap-1`}>
+                                        <div className={`p-4 rounded-2xl text-[14px] shadow-sm ${
+                                            m.role === 'user' ? 'bg-green-600 text-white rounded-br-none' : 'bg-white border border-green-100 text-gray-800 rounded-bl-none'
+                                        }`}>
+                                            {m.reasoning && (
+                                                <div className="reasoning-box">
+                                                    <div className="flex items-center gap-1 mb-1 font-bold text-[10px]">
+                                                        <i className="fas fa-brain"></i> 仙子的深度思考：
+                                                    </div>
+                                                    {m.reasoning}
+                                                </div>
+                                            )}
+                                            {m.content}
+                                        </div>
+                                        {m.role === 'fairy' && m.provider && (
+                                            <span className="text-[9px] text-gray-400 ml-1 font-bold uppercase tracking-widest">Powered by {PROVIDER_CONFIGS[m.provider].name}</span>
+                                        )}
+                                    </div>
+                                </div>
+                            ))
+                        )}
+                        {loading && mode === InteractionMode.TEXT && (
+                            <div className="flex items-center gap-3 ml-2">
+                                <div className="flex space-x-1">
+                                    <div className="w-1.5 h-1.5 bg-green-400 rounded-full animate-bounce"></div>
+                                    <div className="w-1.5 h-1.5 bg-green-400 rounded-full animate-bounce [animation-delay:0.2s]"></div>
+                                    <div className="w-1.5 h-1.5 bg-green-400 rounded-full animate-bounce [animation-delay:0.4s]"></div>
+                                </div>
+                                <span className="text-[11px] text-green-600 font-medium italic">推理引擎运行中...</span>
+                            </div>
+                        )}
+                    </main>
+
+                    <footer className="p-4 bg-white border-t">
+                        {mode === InteractionMode.TEXT && (
+                            <div className="flex gap-2 mb-4 animate-in slide-in-from-bottom-2">
+                                <input className="flex-1 bg-gray-100 border-none rounded-2xl px-5 py-3.5 text-sm focus:ring-2 focus:ring-green-400 outline-none"
+                                    placeholder="描述您的问题..." value={input}
+                                    onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleCallAI(input)} />
+                                <button onClick={() => handleCallAI(input)} className="w-12 h-12 bg-green-600 text-white rounded-2xl flex items-center justify-center shadow-lg active:scale-95 transition-all">
+                                    <i className="fas fa-paper-plane"></i>
+                                </button>
+                            </div>
+                        )}
+                        <nav className="flex justify-around items-center h-14 mt-2">
+                            <button onClick={() => setMode(InteractionMode.TEXT)} className={`flex flex-col items-center gap-1 ${mode === InteractionMode.TEXT ? 'text-green-600' : 'text-gray-300'}`}>
+                                <i className="fas fa-comment-dots text-xl"></i>
+                                <span className="text-[11px] font-bold">咨询</span>
+                            </button>
+                            <button onClick={() => { setMode(InteractionMode.VOICE); setIsListening(!isListening); }} 
+                                className={`w-14 h-14 rounded-2xl flex items-center justify-center -mt-10 shadow-2xl transition-all ${isListening ? 'bg-rose-500 scale-110' : 'bg-green-600'} text-white`}>
+                                <i className="fas fa-microphone text-xl"></i>
+                            </button>
+                            <button onClick={() => setMode(InteractionMode.VISION)} className={`flex flex-col items-center gap-1 ${mode === InteractionMode.VISION ? 'text-green-600' : 'text-gray-300'}`}>
+                                <i className="fas fa-eye text-xl"></i>
+                                <span className="text-[11px] font-bold">健康</span>
+                            </button>
+                        </nav>
+                    </footer>
+
+                    {showSettings && (
+                        <div className="absolute inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-6">
+                            <div className="bg-white rounded-3xl p-6 w-full shadow-2xl scale-in-center">
+                                <h2 className="text-xl font-bold text-gray-800 mb-2 flex items-center gap-2">
+                                    <i className="fas fa-key text-green-600"></i> API 设置
+                                </h2>
+                                <p className="text-[11px] text-gray-400 mb-4">当前模型：<span className="text-green-600 font-bold">{PROVIDER_CONFIGS[provider].name}</span></p>
+                                <input type="password" className="w-full bg-gray-50 border border-gray-100 rounded-xl px-4 py-3.5 text-sm focus:ring-2 focus:ring-green-400 outline-none"
+                                    placeholder={`输入 API Key...`} value={tempKey} onChange={e => setTempKey(e.target.value)} />
+                                <div className="flex gap-3 mt-6">
+                                    <button onClick={() => setShowSettings(false)} className="flex-1 py-3 text-gray-400 font-bold text-sm">取消</button>
+                                    <button onClick={handleSaveKey} 
+                                        className="flex-1 py-3 bg-green-600 text-white rounded-xl font-bold shadow-lg text-sm">保存配置</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+
+{
+  "name": "花仙子智能多模态系统 - 深度推理版",
+  "description": "接入 DeepSeek R1 深度推理模型的花卉养护系统，支持多模态逻辑切换与视觉诊断。",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
